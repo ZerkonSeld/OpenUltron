@@ -14,3 +14,12 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+
+# Small release APK: strip symbols (the debug .so was 119 MB), optimize for
+# size, fat LTO, single codegen unit. panic stays unwind on purpose: the
+# Tauri/JNI boundary is not a place to gamble on abort semantics.
+[profile.release]
+strip = true
+opt-level = "s"
+lto = "fat"
+codegen-units = 1

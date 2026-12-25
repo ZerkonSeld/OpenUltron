@@ -57,17 +57,17 @@ jobs:
         working-directory: frontend
         run: npm run build:tauri
 
-      - name: Build debug APK (arm64)
+      - name: Build release APK (arm64, stripped)
         working-directory: android
-        run: ../frontend/node_modules/.bin/tauri android build --apk --debug --target aarch64
+        run: ../frontend/node_modules/.bin/tauri android build --apk --target aarch64
 
       - name: Android unit tests (incl. CustomAiTest)
         working-directory: android/src-tauri/gen/android
-        run: ./gradlew testDebugUnitTest
+        run: ./gradlew testReleaseUnitTest
 
       - name: Rename APK
         run: |
-          apk=$(find android/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | head -1)
+          apk=$(find android/src-tauri/gen/android/app/build/outputs/apk -name '*release*.apk' | head -1)
           echo "Built: $apk"
           cp "$apk" OpenUltron-custom-provider.apk
           ls -la OpenUltron-custom-provider.apk
