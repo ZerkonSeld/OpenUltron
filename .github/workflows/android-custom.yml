@@ -1,0 +1,74 @@
+name: Android custom provider APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [custom-provider]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android platform 37, build-tools and NDK 27
+        run: |
+          sdkmanager "platforms;android-37" "build-tools;37.0.0" "ndk;27.0.12077973"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Use npm 11 (frontend engines)
+        run: npm install -g npm@11
+
+      - name: Set up Rust with Android target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Frontend unit tests
+        working-directory: frontend
+        run: npm test
+
+      - name: Build frontend for Tauri
+        working-directory: frontend
+        run: npm run build:tauri
+
+      - name: Build debug APK (arm64)
+        working-directory: android
+        run: ../frontend/node_modules/.bin/tauri android build --apk --debug --target aarch64
+
+      - name: Android unit tests (incl. CustomAiTest)
+        working-directory: android/src-tauri/gen/android
+        run: ./gradlew testDebugUnitTest
+
+      - name: Rename APK
+        run: |
+          apk=$(find android/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | head -1)
+          echo "Built: $apk"
+          cp "$apk" OpenUltron-custom-provider.apk
+          ls -la OpenUltron-custom-provider.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenUltron-custom-provider
+          path: OpenUltron-custom-provider.apk

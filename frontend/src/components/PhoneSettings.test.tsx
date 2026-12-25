@@ -43,7 +43,7 @@ it('marks About and help when a new version is out', () => {
 it('keeps every setting reachable', () => {
   const linked = { linked: true, adhd: false };
   const on: [SettingsPage, string[], Partial<Props>?][] = [
-    ['ai', ['OpenRouter', 'NVIDIA', 'Google', 'Claude', 'OpenAI', 'Gemma on this phone', 'Another AI']],
+    ['ai', ['OpenRouter', 'NVIDIA', 'Google', 'Claude', 'OpenAI', 'Gemma on this phone', 'Custom provider']],
     ['gemma', ['Download (2.5 GB']],
     ['other', ['API key', 'Model', 'API address']],
     ['pc', ['Standalone', 'Linked to my PC']],

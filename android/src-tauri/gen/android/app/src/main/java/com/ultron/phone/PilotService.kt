@@ -902,12 +902,13 @@ class PilotService : AccessibilityService() {
                 c.requestMethod = "POST"
                 c.doOutput = true
                 c.setRequestProperty("Content-Type", "application/json")
-                c.setRequestProperty("Authorization", "Bearer ${r.key}")
+                if (r.key.isNotEmpty()) c.setRequestProperty("Authorization", "Bearer ${r.key}")
                 val messages = JSONArray().put(JSONObject().put("role", "system").put("content", PilotRules.PROMPT)).put(JSONObject().put("role", "user").put("content", user))
                 val body = JSONObject(r.body.toString()).put("messages", messages).put("stream", false)
                 c.outputStream.use { it.write(body.toString().toByteArray()) }
                 if (c.responseCode != 200) { refused = c.responseCode; return@quickest null }
-                val text = JSONObject(c.inputStream.bufferedReader().readText()).getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")
+                val message = JSONObject(c.inputStream.bufferedReader().readText()).getJSONArray("choices").getJSONObject(0).getJSONObject("message")
+                val text = message.optString("content").ifBlank { message.optString("reasoning_content") }
                 val plain = text.replace(Regex("(?s)<think>.*?</think>"), "").trim()
                 if (plain.isNotEmpty() && plain != "null") return@quickest plain
             } catch (_: Exception) {

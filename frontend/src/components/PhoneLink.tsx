@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ScanLine, X } from 'lucide-react';
-import { cloudNames, pcKeys } from '../lib/brain';
+import { chatUrl, clearCustom, cloudNames, customProblem, customReady, errorText, pcKeys, tryCustom } from '../lib/brain';
 import { readQr, type PhoneLink } from '../lib/phone';
 import { linkCode, parseTailnetAddress, qr, readLinkCode } from '../lib/qr';
 import { CAM_CSS, openCam } from './PhoneVision';
@@ -104,32 +104,97 @@ export function PhoneLinkSettings(p: {
   );
 }
 
-/** Any other AI with an OpenAI-style address. It stays off until you switch it on, because it may cost you. */
-export function OtherAi({ link, onChange, onSave }: { link: PhoneLink; onChange: (l: PhoneLink) => void; onSave: (l: PhoneLink) => void }) {
-  const [saved, setSaved] = useState(false);
-  const field = (k: 'cloudBase' | 'cloudKey' | 'cloudModel') => ({
-    value: link[k],
-    onChange: (e: { target: { value: string } }) => (setSaved(false), onChange({ ...link, [k]: e.target.value })),
-  });
+/** Your own AI service with an OpenAI-style address: a local router like 9Router,
+ * Ollama, or any provider Ultron doesn't list. The key may be empty for a local
+ * service. It is tried with a real chat before it is saved as the brain. */
+export function OtherAi({ link, onSave }: { link: PhoneLink; onChange?: (l: PhoneLink) => void; onSave: (l: PhoneLink) => void }) {
+  const [name, setName] = useState(link.cloudName);
+  const [base, setBase] = useState(link.cloudBase);
+  const [key, setKey] = useState(link.cloudKey);
+  const [model, setModel] = useState(link.cloudModel);
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const endpoint = chatUrl(base);
+  const problem = customProblem(base, model);
+  const configured = customReady(link.cloudBase, link.cloudModel) || link.cloudOn || !!(link.cloudBase || link.cloudModel || link.cloudKey);
+  const draft = { ...link, cloudName: name.trim(), cloudBase: base.trim(), cloudKey: key.trim(), cloudModel: model.trim() };
+
+  const test = async (): Promise<boolean> => {
+    if (problem) {
+      setNote(problem);
+      return false;
+    }
+    setBusy(true);
+    setNote('Testing with a real chat…');
+    try {
+      const { reply, thinkingOnly } = await tryCustom(name, base, key, model);
+      setNote(thinkingOnly ? `It answered with thinking only: “${reply.slice(0, 60)}”. Chat may read oddly with this model.` : `Works. It replied: “${reply.slice(0, 60)}”`);
+      return true;
+    } catch (e) {
+      setNote(errorText(e));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  const saveAndUse = async () => {
+    if (!(await test())) return; // a failed test is never saved as ready
+    onSave({ ...draft, cloudOn: true, paid: '' });
+    setNote('Saved and on. Without your PC it answers alone — if it fails, Ultron says why instead of quietly using another AI.');
+  };
+  const preset = () => {
+    setName('9Router');
+    setBase('http://127.0.0.1:20128/v1');
+    setKey('');
+    setModel('');
+    setNote('9Router on this phone. Add its API key and the model name exactly as 9Router calls it, then test.');
+  };
+  const edit = (set: (v: string) => void) => (e: { target: { value: string } }) => (setNote(''), set(e.target.value));
   return (
     <>
-      <p className="jv-hint">For any AI service with an OpenAI-style address. Your key stays on this phone and goes only to that address.</p>
+      <p className="jv-hint">
+        Any AI service with an OpenAI-style address — 9Router or Ollama on this phone, or a provider Ultron doesn’t list. Your key stays encrypted on this
+        phone and goes only to that address. Leave the key empty if the service needs none.
+      </p>
+      <button className="jv-reset" onClick={preset}>Use 9Router on this phone</button>
       <label>
-        API key
-        <input type="password" {...field('cloudKey')} autoComplete="off" />
-      </label>
-      <label>
-        Model
-        <input {...field('cloudModel')} autoCapitalize="none" />
+        Name
+        <input disabled={busy} value={name} onChange={edit(setName)} placeholder="9Router" autoCapitalize="none" />
       </label>
       <label>
         API address
-        <input {...field('cloudBase')} autoCapitalize="none" />
+        <input disabled={busy} value={base} onChange={edit(setBase)} placeholder="http://127.0.0.1:20128/v1" autoCapitalize="none" inputMode="url" />
+        {endpoint && <small>Ultron will call {endpoint}</small>}
       </label>
-      <button className="jv-reset jv-go" onClick={() => (onSave(link), setSaved(true))}>Save</button>
-      <p className="jv-hint" role="status">
-        {saved ? 'Saved. ' : ''}It may cost you, so it stays off until you switch it on under AI and keys.
-      </p>
+      <label>
+        API key (empty if none)
+        <input disabled={busy} type="password" value={key} onChange={edit(setKey)} autoComplete="off" />
+      </label>
+      <label>
+        Model
+        <input disabled={busy} value={model} onChange={edit(setModel)} placeholder="model name, exactly as the service calls it" autoCapitalize="none" />
+        <small>For Pilot and photos, pick a model that can see pictures and follow instructions.</small>
+      </label>
+      <button className="jv-reset" disabled={busy} onClick={() => void test()}>Test connection</button>
+      <button className="jv-reset jv-go" disabled={busy} onClick={() => void saveAndUse()}>Save and use it</button>
+      <button className="jv-reset" disabled={busy} onClick={() => (onSave({ ...draft, cloudOn: false }), setNote('Saved, but off. Switch it on under AI and keys when you want it to answer.'))}>
+        Save only
+      </button>
+      {configured && (
+        <button
+          className="jv-reset"
+          disabled={busy}
+          onClick={() => {
+            setName(''); setBase(''); setKey(''); setModel('');
+            void clearCustom();
+            onSave({ ...link, cloudName: '', cloudBase: '', cloudKey: '', cloudModel: '', cloudOn: false });
+            setNote('Removed. Ultron uses the other AIs again.');
+          }}
+        >
+          Remove this provider
+        </button>
+      )}
+      <p className="jv-hint" role="status">{note || (link.cloudOn ? 'On now: without your PC it answers alone.' : 'Off: the free and paid AIs above answer.')}</p>
     </>
   );
 }

@@ -6,7 +6,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (c: string, a: Record<string, unknown>) => (native.calls.push([c, a]), native.reply(c, a)),
 }));
 
-import { answer, copyPcKeys, forgetPaidPcKeys, gemmaArgs, keyOwner, pcKeys, routes, sseText, tryKey, warmGemma, why, type Route } from './brain';
+import { answer, chatUrl, copyPcKeys, customProblem, forgetPaidPcKeys, gemmaArgs, keyOwner, pcKeys, routes, sseText, tryCustom, tryKey, warmGemma, why, type Route } from './brain';
 import { loadLink } from './phone';
 
 const NV = `nvapi-${'a'.repeat(40)}`;
@@ -152,11 +152,13 @@ it('Google is asked directly, with a thinking level it accepts', () => {
 
 it('a paid AI never answers unless you switched that one on', () => {
   const other = { base: 'https://api.deepseek.com/v1', key: 'ds', model: 'x' };
-  const all = { ...link, claude: CL, openai: OA, nvidia: NV, cloudKey: 'mine' };
+  const all = { ...link, claude: CL, openai: OA, nvidia: NV, cloudKey: 'mine', cloudBase: 'https://api.deepseek.com/v1', cloudModel: 'x' };
   const got = (more: object) => [...new Set(names(routes({ ...all, ...more }, { claude: CL, openai: OA, openrouter: OR, other }, ask, null, true)))];
   expect(got({})).toEqual(['NVIDIA', 'OpenRouter', 'Gemma']);
   expect(got({ paid: 'claude' })).toEqual(['Claude', 'NVIDIA', 'OpenRouter', 'Gemma']);
-  expect(got({ paid: 'other' })).toEqual(['Your AI', 'NVIDIA', 'OpenRouter', 'Gemma']);
+  // The custom provider answers alone: no free cloud quietly covering for it.
+  expect(got({ cloudOn: true })).toEqual(['Your AI']);
+  expect(got({ paid: 'other' })).toEqual(['Your AI']); // old saved links still work
   expect(got({ off: ['nvidia'] })).toEqual(['OpenRouter', 'Gemma']);
   expect(why('OpenAI', new Error('429'))).toMatch(/enough credits/);
 });
@@ -164,10 +166,12 @@ it('a paid AI never answers unless you switched that one on', () => {
 it('Claude and OpenAI never get the temperature they refuse, not even as the PC’s own choice', () => {
   const extra = { temperature: 0.6, max_tokens: 300 };
   const other = { base: 'https://api.anthropic.com/v1', key: CL, model: 'claude-haiku-5-5' };
-  for (const paid of ['claude', 'openai', 'other'] as const) {
+  for (const paid of ['claude', 'openai'] as const) {
     const r = routes({ ...link, claude: CL, openai: OA, nvidia: NV, paid }, { other }, ask, null, false, extra).map((x) => 'body' in x && [x.body.temperature, x.body.max_tokens, x.body.max_completion_tokens]);
     expect(r).toEqual([[undefined, undefined, 2000], [0.6, 300, undefined]]);
   }
+  const mine = routes({ ...link, nvidia: NV, cloudOn: true }, { other }, ask, null, false, extra);
+  expect(mine.map((x) => 'body' in x && [x.body.temperature, x.body.max_tokens, x.body.max_completion_tokens])).toEqual([[undefined, undefined, 2000]]);
 });
 
 it('loads Gemma early only when it will be the one to answer', async () => {
@@ -197,4 +201,96 @@ it('says what to do when it fails', async () => {
   expect(await tryKey(link, 'nvidia', NV)).toMatch(/didn’t accept/);
   native.reply = (c) => { if (c.endsWith('|cloud')) throw '429'; }; // busy, but the key is right
   expect(await tryKey(link, 'nvidia', NV)).toBe('');
+});
+
+describe('the custom provider', () => {
+  const mine = { ...link, cloudName: '9Router', cloudBase: 'http://127.0.0.1:20128/v1', cloudKey: '', cloudModel: 'some/model', cloudOn: true, nvidia: NV };
+
+  it('means one exact endpoint, however the address was typed', () => {
+    expect(chatUrl('http://127.0.0.1:20128/v1')).toBe('http://127.0.0.1:20128/v1/chat/completions');
+    expect(chatUrl('http://127.0.0.1:20128/v1/')).toBe('http://127.0.0.1:20128/v1/chat/completions');
+    expect(chatUrl('http://127.0.0.1:20128')).toBe('http://127.0.0.1:20128/v1/chat/completions');
+    expect(chatUrl('https://api.example.com/v1/chat/completions')).toBe('https://api.example.com/v1/chat/completions');
+    expect(chatUrl('https://api.example.com/openai')).toBe('https://api.example.com/openai/chat/completions');
+    expect(chatUrl('not an address')).toBe('');
+    expect(chatUrl('ftp://example.com/v1')).toBe('');
+    expect(chatUrl('https://user:pass@example.com/v1')).toBe('');
+  });
+
+  it('needs an address and a model, not a key; plain http only at home', () => {
+    expect(customProblem('http://127.0.0.1:20128/v1', 'm')).toBe('');
+    expect(customProblem('http://192.168.1.50:11434/v1', 'm')).toMatch(/blocks plain http/);
+    expect(customProblem('http://my-pc.local:11434/v1', 'm')).toBe('');
+    expect(customProblem('https://api.example.com/v1', 'm')).toBe('');
+    expect(customProblem('http://api.example.com/v1', 'm')).toMatch(/unencrypted/);
+    expect(customProblem('', 'm')).toMatch(/API address/);
+    expect(customProblem('https://api.example.com/v1', ' ')).toMatch(/model name/);
+  });
+
+  it('answers alone when on, with its own name, and not at all when off or unfinished', () => {
+    const r = routes(mine, { openrouter: OR }, ask, null, true);
+    expect(names(r)).toEqual(['9Router']);
+    expect(r[0]).toMatchObject({ url: 'http://127.0.0.1:20128/v1/chat/completions', key: '', custom: true, body: { model: 'some/model' } });
+    expect(names(routes({ ...mine, cloudOn: false }, {}, ask, null, false))).toEqual(['NVIDIA']);
+    // On but unfinished: the other brains answer instead of silence.
+    expect(names(routes({ ...mine, cloudModel: '' }, {}, ask, null, true))).toEqual(['NVIDIA', 'Gemma']);
+    // The PC's own service, when the phone has none of its own.
+    const pc = routes({ ...mine, cloudBase: '', cloudModel: '' }, { other: { base: 'https://api.deepseek.com/v1', key: 'ds', model: 'x' } }, ask, null, false);
+    expect(names(pc)).toEqual(['Your PC’s AI']);
+  });
+
+  it('goes through the app code, registers its address, and sends no key when there is none', async () => {
+    const f = vi.fn();
+    vi.stubGlobal('fetch', f);
+    native.reply = (c, a) => {
+      if (c.endsWith('|cloud')) [{ text: sse('OK') }, { text: 'data: [DONE]' }, { end: true }].forEach((m) => (a as Out).onData.onmessage(m));
+    };
+    expect(await all(routes(mine, {}, ask, null, false)[0])).toBe('OK');
+    expect(f).not.toHaveBeenCalled();
+    expect(native.calls[0]).toEqual(['plugin:ultronbrain|customhost', { url: 'http://127.0.0.1:20128/v1/chat/completions' }]);
+    expect(native.calls[1][1]).toMatchObject({ url: 'http://127.0.0.1:20128/v1/chat/completions', key: '' });
+  });
+
+  it('understands plain JSON and thinking-only answers, and never splices thinking into the reply', async () => {
+    const route = routes(mine, {}, ask, null, false)[0];
+    const send = (lines: string[]) => {
+      native.reply = (c, a) => {
+        if (c.endsWith('|cloud')) [...lines.map((text) => ({ text })), { end: true }].forEach((m) => (a as Out).onData.onmessage(m));
+      };
+    };
+    send([JSON.stringify({ choices: [{ message: { content: 'Plain OK' } }] })]);
+    expect(await all(route)).toBe('Plain OK');
+    send([`data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: 'thinking…' } }] })}`, sse('Real answer'), 'data: [DONE]']);
+    expect(await all(route)).toBe('Real answer');
+    send([`data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: 'only this' } }] })}`, 'data: [DONE]']);
+    expect(await all(route)).toBe('only this');
+    send(['data: [DONE]']);
+    await expect(all(route)).rejects.toThrow('empty');
+    expect(why('9Router', new Error('empty'))).toMatch(/answered with nothing/);
+  });
+
+  it('tells a bad key from a wrong model, with the service’s words and never the key', async () => {
+    expect(why('9Router', new Error('401: invalid api key'))).toMatch(/didn’t accept the key \(401\).*invalid api key/);
+    expect(why('9Router', new Error('404: model not found'))).toMatch(/couldn’t find that model or address \(404\)/);
+    expect(why('9Router', new Error('ConnectException'))).toMatch(/can’t be reached.*running/);
+    native.reply = (c) => { if (c.endsWith('|cloud')) throw '404: no such model'; };
+    await expect(tryCustom('9Router', 'http://127.0.0.1:20128/v1', '', 'nope')).rejects.toThrow(/couldn’t find that model/);
+    native.reply = (c, a) => {
+      if (c.endsWith('|cloud')) [{ text: sse('OK') }, { end: true }].forEach((m) => (a as Out).onData.onmessage(m));
+    };
+    expect(await tryCustom('9Router', 'http://127.0.0.1:20128/v1', '', 'some/model')).toEqual({ reply: 'OK', thinkingOnly: false });
+    await expect(tryCustom('', 'http://api.example.com/v1', '', 'm')).rejects.toThrow(/unencrypted/);
+  });
+});
+
+it('an untouched old link is not a custom setup, and does not cover the PC’s service', () => {
+  localStorage.setItem('ultron.phone', JSON.stringify({
+    cloudBase: 'https://openrouter.ai/api/v1', cloudModel: 'google/gemini-2.5-flash', cloudKey: '', paid: 'other', nvidia: NV,
+  }));
+  const old = loadLink();
+  expect(old.cloudOn).toBe(true);
+  expect(old.cloudBase).toBe('');
+  const pc = { other: { base: 'https://api.deepseek.com/v1', key: 'ds', model: 'x' } };
+  expect(names(routes(old, pc, ask, null, false))).toEqual(['Your PC’s AI']);
+  expect(names(routes(old, {}, ask, null, false))).toEqual(['NVIDIA']);
 });

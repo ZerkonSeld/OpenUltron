@@ -22,7 +22,7 @@ const TITLES: Record<SettingsPage, string> = {
   menu: 'Settings',
   ai: 'AI and keys',
   gemma: 'Gemma on this phone',
-  other: 'Another AI',
+  other: 'Custom provider',
   pc: 'Your PC',
   voice: 'Voice and language',
   talk: 'Conversation',
@@ -127,7 +127,6 @@ export function PhoneSettings(p: Props) {
             <div className="pu ps-pu"><KeyStep link={link} onSave={p.onSave} /></div>
             <Card>
               <Row name="Gemma on this phone" now={gemma?.state === 'ready' ? 'Ready, works without internet' : 'Private and free, no key. 2.5 GB'} onClick={() => go('gemma')} />
-              <Row name="Another AI" now={link.cloudKey ? 'Key added' : 'Any service with an OpenAI-style address'} onClick={() => go('other')} />
             </Card>
           </>
         )}

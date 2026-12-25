@@ -19,9 +19,11 @@ import { getLinkSecrets, LINK_SECRET_KEYS, saveLinkSecrets, useVault, type LinkS
 export type PhoneLink = {
   address: string; // https://my-pc.tail1234.ts.net (from Settings on the PC)
   key: string; // pairing key shown on the PC
+  cloudName: string; // display name for the custom provider ('' = "Custom provider")
   cloudBase: string; // OpenAI-compatible endpoint for standalone mode
-  cloudKey: string;
+  cloudKey: string; // may be empty for a local service (no Authorization header then)
   cloudModel: string;
+  cloudOn: boolean; // custom provider chosen as the brain: it answers alone, no silent fallback
   standalone: boolean; // chosen in Settings: never use the PC
   nvidia: string; // free keys, added in the setup screen (lib/brain.ts)
   openrouter: string;
@@ -38,9 +40,11 @@ const QUEUE = 'ultron.phone.queue';
 const DEFAULTS: PhoneLink = {
   address: '',
   key: '',
-  cloudBase: 'https://openrouter.ai/api/v1',
+  cloudName: '',
+  cloudBase: '',
   cloudKey: '',
-  cloudModel: 'google/gemini-2.5-flash',
+  cloudModel: '',
+  cloudOn: false,
   standalone: false,
   nvidia: '',
   openrouter: '',
@@ -57,7 +61,24 @@ export const onPhone = (): boolean => isTauri() && /Android/i.test(navigator.use
 export function loadLink(): PhoneLink {
   try {
     const raw = JSON.parse(localStorage.getItem(LINK) || '{}') as Partial<PhoneLink>;
-    return useVault() ? { ...DEFAULTS, ...raw, ...getLinkSecrets() } : { ...DEFAULTS, ...raw };
+    const link = useVault() ? { ...DEFAULTS, ...raw, ...getLinkSecrets() } : { ...DEFAULTS, ...raw };
+    // Before the custom provider had its own switch it was the paid slot 'other',
+    // with OpenRouter's address and a Gemini model filled in by default. Keep a
+    // saved key working on those defaults; an untouched slot stays unconfigured.
+    if (link.paid === 'other') {
+      link.cloudOn = true;
+      link.paid = '';
+    }
+    if (link.cloudKey && !link.cloudBase) link.cloudBase = 'https://openrouter.ai/api/v1';
+    if (link.cloudKey && !link.cloudModel) link.cloudModel = 'google/gemini-2.5-flash';
+    // The old version saved its filled-in defaults with every link, key or not.
+    // That untouched pair is not a setup the user chose: clear it, so it neither
+    // looks configured nor covers the PC's own service.
+    if (!link.cloudKey && link.cloudBase === 'https://openrouter.ai/api/v1' && link.cloudModel === 'google/gemini-2.5-flash') {
+      link.cloudBase = '';
+      link.cloudModel = '';
+    }
+    return link;
   } catch {
     return DEFAULTS;
   }
@@ -104,7 +125,7 @@ export async function checkLink(): Promise<boolean> {
   }
   const was = synced;
   synced = ok;
-  if (ok && !was && safeAddress) await Promise.all([flushQueue(), copyPcKeys(safeAddress, key, !!paid)]);
+  if (ok && !was && safeAddress) await Promise.all([flushQueue(), copyPcKeys(safeAddress, key, !!paid)]) // paid keys only after the cost dialog, never just for custom;
   return ok;
 }
 

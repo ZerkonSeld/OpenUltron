@@ -1,6 +1,6 @@
 /** Pilot on the phone: PilotService.kt reads the screen and taps; this hands it the request and the AIs to ask. */
 import { invoke } from '@tauri-apps/api/core';
-import { errorText, pcKeys, routes } from './brain';
+import { allowCustom, errorText, pcKeys, routes } from './brain';
 import type { PhoneLink } from './phone';
 
 /** old: Android 10 or earlier. off: not allowed yet in Android's Accessibility settings. */
@@ -11,13 +11,15 @@ export const allowPilot = () => invoke('plugin:ultronpilot|allow').catch(() => u
 /** The clouds that may drive, in your order. Gemma is too slow for it, so it never does. */
 export const pilotRoutes = (link: PhoneLink, pc = pcKeys()) =>
   routes(link, pc, [], null, false, { temperature: 0, max_tokens: 400 }, true).flatMap((r) =>
-    'url' in r ? [{ url: r.url, key: r.key, body: JSON.stringify(r.body) }] : [],
+    'url' in r ? [{ url: r.url, key: r.key, body: JSON.stringify(r.body), custom: !!r.custom }] : [],
   );
 
 /** Does the request; resolves to what Ultron says at the end. */
 export async function fly(request: string, link: PhoneLink, signal: AbortSignal): Promise<string> {
   const ways = pilotRoutes(link);
-  if (!ways.length) return 'Pilot needs an AI key. Add a free one in Settings.';
+  if (!ways.length) return 'Pilot needs an AI key, or your custom provider switched on. Add one in Settings, AI and keys.';
+  // The app's own code only sends a key to the custom address the user set up.
+  for (const w of ways) if (w.custom) await allowCustom(w.url).catch(() => undefined);
   const halt = () => void invoke('plugin:ultronpilot|halt').catch(() => undefined);
   signal.addEventListener('abort', halt);
   try {

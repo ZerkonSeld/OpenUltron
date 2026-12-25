@@ -6,6 +6,13 @@ export type Notes = { version: string; items: [title: string, text: string][] };
 
 export const NOTES: Notes[] = [
   {
+    version: '1.0.7',
+    items: [
+      ['Your own AI service', 'Settings, AI and keys, Custom provider: add any OpenAI-style address, like 9Router on this phone, with or without a key. Test it with a real chat before it answers.'],
+      ['It answers alone', 'While your custom provider is on, it is the only brain. If it fails, Ultron says why instead of quietly using another AI.'],
+    ],
+  },
+  {
     version: '1.0.6',
     items: [
       ['Updates from inside the app', 'Ultron tells you when a new version is out and installs it when you say so. Look yourself in Settings, About and help.'],

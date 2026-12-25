@@ -2,7 +2,6 @@ package com.ultron.phone
 
 import android.app.Activity
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import app.tauri.annotation.Command
@@ -55,7 +54,8 @@ class PilotPlugin(private val activity: Activity) : Plugin(activity) {
     fun fly(invoke: Invoke) {
         val args = invoke.parseArgs(FlyArgs::class.java)
         val service = PilotService.on ?: return invoke.reject("off")
-        val routes = args.routes.filter { val u = Uri.parse(it.url); u.scheme == "https" && u.authority in CLOUDS && u.path?.endsWith("/chat/completions") == true }
+        // Known AIs over https, plus the one custom address the user set up.
+        val routes = args.routes.filter { CustomAi.allowed(activity, it.url) }
             .map { PilotRoute(it.url, it.key, JSONObject(it.body)) }
         if (routes.isEmpty() || args.request.isBlank()) return invoke.reject("no AI")
         work.execute { invoke.resolve(JSObject().apply { put("said", service.fly(args.request, routes)) }) }
@@ -104,7 +104,4 @@ class PilotPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve()
     }
 
-    private companion object {
-        val CLOUDS = setOf("integrate.api.nvidia.com", "openrouter.ai", "generativelanguage.googleapis.com", "api.anthropic.com", "api.openai.com", "api.z.ai")
-    }
 }

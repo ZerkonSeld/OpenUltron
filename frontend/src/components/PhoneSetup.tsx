@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ArrowLeft, Check, KeyRound, Monitor, Smartphone, X } from 'lucide-react';
-import { cloudNames, copyPcKeys, errorText, forgetPaidPcKeys, FREE, gemmaDelete, gemmaGet, gemmaState, keyOwner, openKeyPage, pasteKey, pcKeys, tryKey, type GemmaState, type Paid, type Provider } from '../lib/brain';
+import { cloudNames, copyPcKeys, customReady, errorText, forgetPaidPcKeys, FREE, gemmaDelete, gemmaGet, gemmaState, keyOwner, openKeyPage, pasteKey, pcKeys, forgetPaidPcKeysKeepOther, tryCustom, tryKey, type GemmaState, type Paid, type Provider } from '../lib/brain';
+import { OtherAi } from './PhoneLink';
 import type { PhoneLink } from '../lib/phone';
 
 export type SetupStep = 'start' | 'key' | 'gemma';
@@ -77,15 +78,17 @@ export function PhoneSetup(p: { link: PhoneLink; step: SetupStep; onStep: (s: Se
 
 /** Every AI service in its own section: its key, and a switch once it has one. A paid one asks before it goes on. */
 export function KeyStep({ link, onSave }: { link: PhoneLink; onSave: (l: PhoneLink) => void }) {
-  const [open, setOpen] = useState<Provider | null>(null);
+  const [open, setOpen] = useState<Provider | 'other' | null>(null);
   const [asking, setAsking] = useState<Paid | null>(null);
   const [key, setKey] = useState('');
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [paidBusy, setPaidBusy] = useState(false);
   const [paidNote, setPaidNote] = useState('');
+  const [customNote, setCustomNote] = useState('');
+  const [customBusy, setCustomBusy] = useState(false);
   const pc = pcKeys();
-  const show = (p: Provider | null) => (setOpen(p), setKey(''), setNote(''));
+  const show = (p: Provider | 'other' | null) => (setOpen(p), setKey(''), setNote(''));
 
   const add = async (raw: string) => {
     const k = raw.trim();
@@ -102,7 +105,29 @@ export function KeyStep({ link, onSave }: { link: PhoneLink; onSave: (l: PhoneLi
     if (!FREE.includes(owner)) setAsking(owner as Paid);
   };
   const flip = (b: Provider | 'other', on: boolean) => {
-    if (FREE.includes(b as Provider)) onSave({ ...link, off: on ? link.off.filter((x) => x !== b) : [...link.off, b as Provider] });
+    if (b === 'other') {
+      // Your own service: no cost gate, it may be free and local. On = it answers
+      // alone without the PC, so it is tested with a real chat first.
+      if (!on) return onSave({ ...link, cloudOn: false });
+      const own = customReady(link.cloudBase, link.cloudModel);
+      const fromPc = !own && pc.other && customReady(pc.other.base, pc.other.model) ? pc.other : null;
+      if (!own && !fromPc) {
+        if (pc.paid_available?.includes('other')) return (setPaidNote(''), setAsking('other'));
+        return show('other');
+      }
+      setCustomBusy(true);
+      setCustomNote('Testing with a real chat…');
+      void tryCustom(link.cloudName, own ? link.cloudBase : fromPc!.base, own ? link.cloudKey : fromPc!.key, own ? link.cloudModel : fromPc!.model)
+        .then(() => {
+          setCustomNote('');
+          onSave({ ...link, cloudOn: true, paid: '' });
+        })
+        .catch((e) => {
+          setCustomNote(errorText(e));
+          show('other');
+        })
+        .finally(() => setCustomBusy(false));
+    } else if (FREE.includes(b)) onSave({ ...link, off: on ? link.off.filter((x) => x !== b) : [...link.off, b] });
     else if (on) {
       setPaidNote('');
       setAsking(b as Paid);
@@ -114,7 +139,7 @@ export function KeyStep({ link, onSave }: { link: PhoneLink; onSave: (l: PhoneLi
   const enablePaid = async (b: Paid) => {
     setPaidNote('');
     const cur = pcKeys();
-    const hasOwn = b === 'other' ? !!link.cloudKey : !!link[b];
+    const hasOwn = b === 'other' ? customReady(link.cloudBase, link.cloudModel) : !!link[b];
     const hasCopied = b === 'other' ? !!cur.other : !!cur[b];
     if (!hasOwn && !hasCopied) {
       if (!link.address || !link.key) {
@@ -129,43 +154,64 @@ export function KeyStep({ link, onSave }: { link: PhoneLink; onSave: (l: PhoneLi
         return setPaidNote(`Connect to your PC first to copy its ${b === 'other' ? 'AI' : NAMES[b]} key, or add one below.`);
       }
     }
-    onSave({ ...link, paid: b });
+    if (b === 'other') {
+      // Copying brought the PC's paid keys too: keep only the custom service,
+      // unless a paid AI is the one switched on.
+      if (link.paid !== 'claude' && link.paid !== 'openai') forgetPaidPcKeysKeepOther();
+      onSave({ ...link, cloudOn: true, paid: '' });
+    } else onSave({ ...link, paid: b, cloudOn: false });
     setAsking(null);
   };
 
   return (
     <>
-      <p>Free ones take turns when one is busy. A paid one is used only while you switch it on, and it then answers first.</p>
+      <p>Free ones take turns when one is busy. A paid one answers first while it is on. Your custom provider, when on, answers alone without your PC.</p>
       {BRAINS.map((b) => {
         const free = FREE.includes(b as Provider);
         const pcHasAvail = !free && !!pc.paid_available?.includes(b as Paid);
         const mine = b === 'other' ? link.cloudKey : link[b];
-        const hasCopied = !!(mine || pc[b]);
+        const customSet = b === 'other' && (customReady(link.cloudBase, link.cloudModel) || !!(pc.other && customReady(pc.other.base, pc.other.model)));
+        const hasCopied = b === 'other' ? customSet : !!(mine || pc[b]);
         const has = hasCopied || pcHasAvail;
-        if (b === 'other' && !has) return null; // added in Settings, AI and keys, "Another AI"
-        const name = b === 'other' ? 'Another AI' : NAMES[b];
-        const on = hasCopied && (free ? !link.off.includes(b as Provider) : link.paid === b);
-        const keySource = mine ? 'Key added' : pc[b] ? 'Key from your PC' : 'Key on your PC';
+        const name = b === 'other' ? link.cloudName.trim() || 'Custom provider' : NAMES[b];
+        const on = b === 'other' ? link.cloudOn : hasCopied && (free ? !link.off.includes(b as Provider) : link.paid === b);
+        const keySource = b === 'other' ? (customReady(link.cloudBase, link.cloudModel) ? link.cloudModel : 'From your PC') : mine ? 'Key added' : pc[b] ? 'Key from your PC' : 'Key on your PC';
         return (
           <section key={b} className="pu-ai" aria-label={name}>
             <div>
-              <button onClick={() => b !== 'other' && show(open === b ? null : b)} aria-expanded={open === b}>
+              <button onClick={() => show(open === b ? null : b)} aria-expanded={open === b}>
                 <b>{name}</b>
-                <small>{free ? 'Free' : 'Paid'} · {!has ? 'Add a key' : `${keySource}, ${on ? 'on' : 'off'}`}</small>
+                <small>
+                  {b === 'other'
+                    ? customSet
+                      ? `${keySource} · ${on ? 'on, answers alone without your PC' : 'off'}`
+                      : on
+                        ? 'On, but not set up — tap to fix it'
+                        : pc.paid_available?.includes('other')
+                          ? 'Your PC has one — switch on to copy it'
+                          : 'Your own service, like 9Router on this phone'
+                    : `${free ? 'Free' : 'Paid'} · ${!has ? 'Add a key' : `${keySource}, ${on ? 'on' : 'off'}`}`}
+                </small>
               </button>
-              {has && <input type="checkbox" role="switch" checked={on} onChange={(e) => flip(b, e.target.checked)} aria-label={`Use ${name}`} />}
+              {(has || b === 'other') && <input type="checkbox" role="switch" disabled={b === 'other' && customBusy} checked={on} onChange={(e) => flip(b, e.target.checked)} aria-label={`Use ${name}`} />}
             </div>
             {asking === b && (
               <div className="pu-cost" role="alertdialog" aria-label={`Use ${name}?`}>
-                <p><b>This will cost you money.</b> {name} is a paid API: every answer is charged to your account there. Make sure you have enough credits.</p>
+                {b === 'other' ? (
+                  <p>Copy your PC’s own AI service to this phone and switch it on? Its key stays encrypted here. The PC’s Claude and OpenAI keys are not kept.</p>
+                ) : (
+                  <p><b>This will cost you money.</b> {name} is a paid API: every answer is charged to your account there. Make sure you have enough credits.</p>
+                )}
                 <button className="jv-reset jv-go" disabled={paidBusy} onClick={() => void enablePaid(b as Paid)}>
-                  {paidBusy ? 'Copying key from PC…' : `Yes, use ${name}`}
+                  {paidBusy ? 'Copying from PC…' : b === 'other' ? 'Yes, copy it' : `Yes, use ${name}`}
                 </button>
                 <button className="jv-reset" disabled={paidBusy} onClick={() => (setAsking(null), setPaidNote(''))}>Keep it off</button>
                 {paidNote && <p role="status">{paidNote}</p>}
               </div>
             )}
-            {open === b && (
+            {b === 'other' && customNote && <p role="status">{customNote}</p>}
+            {open === b && b === 'other' && <OtherAi link={link} onSave={onSave} />}
+            {open === b && b !== 'other' && (
               <>
                 <ol>
                   <li>
@@ -220,7 +266,7 @@ export function GemmaStep({ link, gemma, onSave, onDone }: { link: PhoneLink; ge
         <>
           <label className="pu-check">
             <input type="checkbox" checked={link.gemmaFirst} onChange={(e) => onSave({ ...link, gemmaFirst: e.target.checked })} />
-            <span><b>Always use Gemma first</b><small>Off: Gemma steps in when there is no internet or no key.</small></span>
+            <span><b>Always use Gemma first</b><small>Off: Gemma steps in when there is no internet or no key. Not while your custom provider is on.</small></span>
           </label>
           {onDone && <button className="jv-reset jv-go" onClick={onDone}>Done</button>}
         </>

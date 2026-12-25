@@ -28,6 +28,7 @@ import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.SamplerConfig
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -62,6 +63,11 @@ class GemmaArgs {
 }
 
 @InvokeArg
+class HostArgs {
+    var url: String = ""
+}
+
+@InvokeArg
 class OpenArgs {
     var page: String = ""
 }
@@ -71,10 +77,63 @@ class VaultArgs {
     var data: String = ""
 }
 
+
+/**
+ * The one custom AI address the user set up in Settings. The key is only ever
+ * sent there (or to a known AI service), redirects stay off, and plain http is
+ * only for this phone or the home network. Stored as scheme://authority.
+ */
+object CustomAi {
+    private const val PREFS = "customai"
+    private const val ENDPOINT = "endpoint"
+    val KNOWN = setOf(
+        "integrate.api.nvidia.com", "openrouter.ai", "generativelanguage.googleapis.com",
+        "api.anthropic.com", "api.openai.com", "api.z.ai",
+    )
+
+    fun isLocal(host: String): Boolean {
+        val h = host.lowercase().trim('[', ']')
+        if (h == "localhost" || h == "::1" || h.endsWith(".local")) return true
+        val parts = h.split(".").map { it.toIntOrNull() ?: return false }
+        if (parts.size != 4 || parts.any { it !in 0..255 }) return false
+        return parts[0] == 127 || parts[0] == 10 ||
+            (parts[0] == 192 && parts[1] == 168) ||
+            (parts[0] == 172 && parts[1] in 16..31)
+    }
+
+    /** A chat endpoint the user may point Ultron at, or null. */
+    fun endpoint(url: String): String? {
+        val uri = try { URI(url) } catch (_: Exception) { return null }
+        val host = uri.host ?: return null
+        if (uri.userInfo != null || uri.path?.endsWith("/chat/completions") != true) return null
+        // Android's network config only permits cleartext to this phone and
+        // .local names, so a LAN address by number would fail there anyway.
+        if (uri.scheme == "http" && !(host == "localhost" || host == "::1" || host.startsWith("127.") || host.lowercase().endsWith(".local"))) return null
+        if (uri.scheme != "https" && uri.scheme != "http") return null
+        return "${uri.scheme}://${uri.authority}"
+    }
+
+    /** Remember the address the user just set up or tested. False when not allowed. */
+    fun allow(context: Context, url: String): Boolean {
+        val ep = endpoint(url) ?: return false
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(ENDPOINT, ep).apply()
+        return true
+    }
+
+    /** May a key be sent to this address? A known AI over https, or the user's own. */
+    fun allowed(context: Context, url: String): Boolean {
+        val uri = try { URI(url) } catch (_: Exception) { return false }
+        if (uri.path?.endsWith("/chat/completions") != true || uri.userInfo != null) return false
+        if (uri.scheme == "https" && uri.authority in KNOWN) return true
+        val ep = endpoint(url) ?: return false
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(ENDPOINT, "") == ep
+    }
+}
+
 /**
  * Ultron's brain on the phone, without the PC.
  * cloud: a chat request to an AI service that refuses calls from web pages (no CORS),
- *   only the ones listed in CLOUDS. Answers line by line.
+ *   only known AIs and the custom address the user set up (CustomAi). Answers line by line.
  * gemma: Google's Gemma, running on this phone (LiteRT-LM). Nothing leaves the phone.
  * gemmawarm: loads it before you ask, so the first answer comes sooner.
  * gemmaget / gemmastatus / gemmadelete: its one-time download, by Android's own
@@ -91,12 +150,27 @@ class BrainPlugin(private val activity: Activity) : Plugin(activity) {
     private fun end(channel: Channel) = channel.send(JSObject().apply { put("end", true) })
 
     // ---------------------------------------------------------------- cloud
+    /** The user set up (or is testing) this custom address: remember it as the
+     * one place their custom key may go. */
+    @Command
+    fun customhost(invoke: Invoke) {
+        val args = invoke.parseArgs(HostArgs::class.java)
+        if (CustomAi.allow(activity, args.url)) invoke.resolve()
+        else invoke.reject("That address is not allowed. Use https, or http only to this phone or your home network.")
+    }
+
+    /** The custom provider was removed: forget its address too. */
+    @Command
+    fun customclear(invoke: Invoke) {
+        activity.getSharedPreferences("customai", Context.MODE_PRIVATE).edit().clear().apply()
+        invoke.resolve()
+    }
+
     @Command
     fun cloud(invoke: Invoke) {
         val args = invoke.parseArgs(CloudArgs::class.java)
-        val uri = Uri.parse(args.url)
-        if (uri.scheme != "https" || uri.authority !in CLOUDS || uri.path?.endsWith("/chat/completions") != true)
-            return invoke.reject("Not an AI service Ultron knows")
+        if (!CustomAi.allowed(activity, args.url))
+            return invoke.reject("Not an AI service Ultron knows, and not the custom address you set up")
         work.execute {
             var c: HttpURLConnection? = null
             try {
@@ -109,10 +183,32 @@ class BrainPlugin(private val activity: Activity) : Plugin(activity) {
                 conn.requestMethod = "POST"
                 conn.doOutput = true
                 conn.setRequestProperty("Content-Type", "application/json")
-                conn.setRequestProperty("Authorization", "Bearer ${args.key}")
+                if (args.key.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer ${args.key}")
                 conn.outputStream.use { it.write(args.body.toByteArray()) }
-                if (conn.responseCode != 200) return@execute invoke.reject("${conn.responseCode}")
-                conn.inputStream.bufferedReader().forEachLine { if (it.isNotEmpty()) text(args.onData, it) }
+                if (conn.responseCode != 200) {
+                    // The service's own words, trimmed and with the key removed, so a
+                    // bad key reads differently from a wrong model name.
+                    val detail = try {
+                        (conn.errorStream?.bufferedReader()?.readText() ?: "")
+                            .replace(Regex("\\s+"), " ").trim().take(200)
+                            .let { if (args.key.isEmpty()) it else it.replace(args.key, "…") }
+                    } catch (_: Exception) { "" }
+                    return@execute invoke.reject(if (detail.isEmpty()) "${conn.responseCode}" else "${conn.responseCode}: $detail")
+                }
+                val reader = conn.inputStream.bufferedReader()
+                var line = reader.readLine()
+                while (line != null && line.isEmpty()) line = reader.readLine()
+                if (line != null && !line.startsWith("data:") && !line.startsWith(":") && !line.startsWith("event:") && !line.startsWith("id:") && !line.startsWith("retry:")) {
+                    // It ignored stream:true and answered in one JSON piece.
+                    val whole = StringBuilder(line)
+                    reader.forEachLine { whole.append(it) }
+                    text(args.onData, whole.toString())
+                } else {
+                    while (line != null) {
+                        if (line.isNotEmpty()) text(args.onData, line)
+                        line = reader.readLine()
+                    }
+                }
                 end(args.onData)
                 invoke.resolve()
             } catch (e: Exception) {
@@ -406,7 +502,6 @@ class BrainPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     private companion object {
-        val CLOUDS = setOf("integrate.api.nvidia.com", "api.anthropic.com", "api.z.ai")
         val PAGES = mapOf(
             "openrouter" to "https://openrouter.ai/settings/keys",
             "nvidia" to "https://build.nvidia.com/settings/api-keys",

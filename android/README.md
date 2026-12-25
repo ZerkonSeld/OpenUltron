@@ -21,6 +21,12 @@ The first start asks how Ultron should think (later: Settings > **AI and keys**)
   switches when one is busy. Google's is the most reliable for photos; on its free plan,
   Google may use what you send to improve its products. A paid AI is never used until you
   switch it on and accept the cost warning.
+- **Custom provider** (Settings > **AI and keys**): any OpenAI-style address of your
+  own, like 9Router or Ollama on this phone (`http://127.0.0.1:20128/v1` for 9Router),
+  with an API key or none. It is tried with a real chat before it is saved, and while
+  it is on it answers alone: if it fails, Ultron says why instead of quietly using
+  another AI. Plain http works only to this phone (`127.0.0.1`, `localhost`) or a
+  `.local` name on your home network; a service on the internet needs its https address.
 - **On this phone**: downloads Gemma 4 E2B once (2.5 GB, on Wi-Fi). Private, works offline,
   sees pictures. Best on phones with 6 GB of memory or more.
 
