@@ -63,7 +63,7 @@ jobs:
 
       - name: Android unit tests (incl. CustomAiTest)
         working-directory: android/src-tauri/gen/android
-        run: ./gradlew testReleaseUnitTest
+        run: ./gradlew testDebugUnitTest
 
       - name: Rename APK
         run: |
