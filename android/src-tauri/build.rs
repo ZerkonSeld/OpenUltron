@@ -16,6 +16,8 @@ fn main() {
             .plugin(
                 "ultronbrain",
                 plugin(&[
+                    "customhost",
+                    "customclear",
                     "cloud",
                     "aistop",
                     "gemma",
