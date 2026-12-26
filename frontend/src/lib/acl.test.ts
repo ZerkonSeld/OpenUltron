@@ -4,8 +4,13 @@ import { describe, expect, it } from 'vitest';
 
 // Tauri refuses any plugin command that build.rs did not declare ("Command
 // plugin:ultronbrain|customhost not allowed by ACL" on the phone). This test
-// keeps the three lists in step: commands the frontend invokes, @Command
-// functions in Kotlin, and the ACL declared in build.rs.
+// keeps every registration surface in step: commands the frontend invokes,
+// @Command functions in Kotlin, the ACL declared in build.rs, the
+// "<plugin>:default" grants in capabilities/default.json (without one, every
+// command of that plugin is ACL-denied even if build.rs is right), and the
+// Rust side in lib.rs (Builder::new + register_android_plugin + .plugin(...);
+// a plugin missing or mistyped there never loads, and desktop CI never
+// compiles the cfg(android) registration).
 
 const root = join(__dirname, '..', '..', '..');
 
@@ -68,6 +73,51 @@ function invoked(): Map<string, Set<string>> {
   return out;
 }
 
+/** Kotlin plugin class per plugin name (inverse of the map in kotlin()). */
+const kotlinClass: Record<string, string> = {
+  ultronvoice: 'VoicePlugin',
+  ultronbrain: 'BrainPlugin',
+  ultronpilot: 'PilotPlugin',
+  ultroncommand: 'CommandPlugin',
+  ultronupdate: 'UpdatePlugin',
+};
+
+/** capabilities/default.json: which windows get which permission grants. */
+function capabilities(): { windows: string[]; permissions: string[] } {
+  const raw = readFileSync(join(root, 'android/src-tauri/capabilities/default.json'), 'utf8');
+  const json = JSON.parse(raw) as { windows?: string[]; permissions?: string[] };
+  return { windows: json.windows ?? [], permissions: json.permissions ?? [] };
+}
+
+/**
+ * Rust registration in android/src-tauri/src/lib.rs: one fn per plugin doing
+ * Builder::new("<plugin>") + register_android_plugin(pkg, "<Class>"), and
+ * run() attaching each fn with .plugin(<fn>()).
+ */
+function rustPlugins(): { builders: Map<string, { fn: string; registeredClass: string | null }>; attached: string[] } {
+  const rs = readFileSync(join(root, 'android/src-tauri/src/lib.rs'), 'utf8');
+  const builders = new Map<string, { fn: string; registeredClass: string | null }>();
+  for (const m of rs.matchAll(/fn (\w+)<R: Runtime>\(\)[^{]*\{([\s\S]*?)\n\}/g)) {
+    const builder = /Builder::new\("(\w+)"\)/.exec(m[2]);
+    if (!builder) continue;
+    const registered = /register_android_plugin\(\s*"com\.ultron\.phone"\s*,\s*"(\w+)"\s*\)/.exec(m[2]);
+    builders.set(builder[1], { fn: m[1], registeredClass: registered?.[1] ?? null });
+  }
+  const run = /pub fn run\(\) \{([\s\S]*?)\n\}/.exec(rs)?.[1] ?? '';
+  const attached = [...run.matchAll(/\.plugin\((\w+)\(\)\)/g)].map((m) => m[1]);
+  return { builders, attached };
+}
+
+/** Templated plugin invokes (`plugin:x|${...}`) found in the frontend. */
+function templatedInvokes(): string[] {
+  const out: string[] = [];
+  for (const file of sources(join(root, 'frontend/src'))) {
+    const text = readFileSync(file, 'utf8');
+    for (const m of text.matchAll(/plugin:(\w+)\|\$\{([^}]+)\}/g)) out.push(`${m[1]}|\${${m[2]}}`);
+  }
+  return out.sort();
+}
+
 describe('plugin ACL (build.rs) covers every command', () => {
   it('declares exactly the Kotlin @Command set per plugin', () => {
     const declared = acl();
@@ -83,5 +133,36 @@ describe('plugin ACL (build.rs) covers every command', () => {
         expect(declared.get(plugin)?.has(command), `${plugin}|${command}`).toBe(true);
       }
     }
+  });
+
+  it('grants "<plugin>:default" to the main window for every plugin', () => {
+    const { windows, permissions } = capabilities();
+    expect(windows).toContain('main');
+    for (const plugin of acl().keys()) {
+      expect(permissions, `${plugin}:default`).toContain(`${plugin}:default`);
+    }
+    // No stale or mistyped grant for a plugin build.rs does not declare.
+    for (const permission of permissions) {
+      if (permission.startsWith('core:')) continue;
+      expect(acl().has(permission.replace(/:default$/, '')), permission).toBe(true);
+    }
+  });
+
+  it('registers every plugin in Rust lib.rs and attaches it in run()', () => {
+    const { builders, attached } = rustPlugins();
+    expect([...builders.keys()].sort()).toEqual([...acl().keys()].sort());
+    for (const [plugin, { fn, registeredClass }] of builders) {
+      expect(registeredClass, `${plugin} register_android_plugin class`).toBe(kotlinClass[plugin]);
+      expect(attached, `${plugin} .plugin(${fn}())`).toContain(fn);
+    }
+    expect(attached.length).toBe(builders.size);
+  });
+
+  it('expands every templated plugin invoke (no unexpanded dynamic command)', () => {
+    // invoked() expands exactly these two dynamic call sites by hand:
+    // brain.ts native('cloud' | 'gemma') and teach.ts task.do learn/replay.
+    // A new templated invoke must be expanded there, or its command could be
+    // missing from the ACL and only fail on the phone.
+    expect(templatedInvokes()).toEqual(['ultronbrain|${command}', 'ultronpilot|${task.do}']);
   });
 });
