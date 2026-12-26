@@ -832,6 +832,14 @@ def _say_route(mode: str, why: str = "") -> None:
         logger.warning(text)
 
 
+def _local_too_slow() -> _NoBrain:
+    """The first answer loads the model from disk: a slow PC can run out of time."""
+    return _NoBrain(
+        f"My offline model ({LOCAL_MODEL}) took too long to answer. Try again in a "
+        "moment."
+    )
+
+
 def _check_local(r: httpx.Response) -> None:
     """raise_for_status, but a missing model (Ollama's 404) says how to get it."""
     try:
@@ -846,11 +854,14 @@ def _check_local(r: httpx.Response) -> None:
 
 def _local(messages: list[dict[str, Any]]) -> dict[str, Any]:
     t = time.time()
-    r = httpx.post(
-        f"{LOCAL_URL}/api/chat",
-        json=_local_payload(messages, stream=False),
-        timeout=httpx.Timeout(120, connect=2.0),
-    )
+    try:
+        r = httpx.post(
+            f"{LOCAL_URL}/api/chat",
+            json=_local_payload(messages, stream=False),
+            timeout=httpx.Timeout(120, connect=2.0),
+        )
+    except httpx.ReadTimeout as exc:
+        raise _local_too_slow() from exc
     _check_local(r)
     _BRAIN.update(model=LOCAL_MODEL, ms=int((time.time() - t) * 1000))
     content = (r.json().get("message") or {}).get("content") or ""
@@ -861,29 +872,36 @@ def _local_stream(messages: list[dict[str, Any]]):
     """Stream tokens from Ollama's native /api/chat so speech starts fast."""
     content, t = "", time.time()
     marked = False
-    with httpx.stream(
-        "POST",
-        f"{LOCAL_URL}/api/chat",
-        json=_local_payload(messages, stream=True),
-        timeout=httpx.Timeout(120, connect=2.0, read=60),
-    ) as r:
-        _check_local(r)
-        for line in r.iter_lines():
-            if not line.strip():
-                continue
-            try:
-                chunk = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            delta = (chunk.get("message") or {}).get("content") or ""
-            if delta:
-                if not marked:
-                    _BRAIN.update(model=LOCAL_MODEL, ms=int((time.time() - t) * 1000))
-                    marked = True
-                content += delta
-                yield delta
-            if chunk.get("done"):
-                break
+    try:
+        with httpx.stream(
+            "POST",
+            f"{LOCAL_URL}/api/chat",
+            json=_local_payload(messages, stream=True),
+            timeout=httpx.Timeout(120, connect=2.0, read=60),
+        ) as r:
+            _check_local(r)
+            for line in r.iter_lines():
+                if not line.strip():
+                    continue
+                try:
+                    chunk = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                delta = (chunk.get("message") or {}).get("content") or ""
+                if delta:
+                    if not marked:
+                        _BRAIN.update(
+                            model=LOCAL_MODEL, ms=int((time.time() - t) * 1000)
+                        )
+                        marked = True
+                    content += delta
+                    yield delta
+                if chunk.get("done"):
+                    break
+    except httpx.ReadTimeout as exc:
+        if marked:  # part of the answer is out already
+            raise
+        raise _local_too_slow() from exc
     if not marked:
         _BRAIN.update(model=LOCAL_MODEL, ms=int((time.time() - t) * 1000))
     return {"role": "assistant", "content": content}
@@ -1004,8 +1022,15 @@ def _why_no_brain(exc: Exception, headers: dict[str, str]) -> str:
             f"OmniRoute, which connects me to an AI, {problem}. To pick an AI with a "
             "free key instead, close me and run Start Ultron.cmd --setup."
         )
+    why = ""
+    if status:
+        why = f" It answered with error {status}."
+    elif isinstance(exc, _UNREACHABLE):
+        why = " Check your internet connection."
+    elif isinstance(exc, httpx.TimeoutException):
+        why = " It took too long to answer."
     return (
-        f"I can't reach my AI brain ({who}) right now. Details are in "
+        f"I can't reach my AI brain ({who}) right now.{why} Details are in "
         "desktop-services.log."
     )
 
@@ -1132,7 +1157,8 @@ def _chat_stream(  # -> Generator[str, None, dict]
                     raise
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.HTTPStatusError):
                 _say_route(
-                    "none", f"cloud failed ({exc}) and local {LOCAL_MODEL} is down"
+                    "none",
+                    f"cloud failed ({exc}) and local {LOCAL_MODEL} didn't answer",
                 )
         # Nothing answered. OmniRoute (with a key or not) retries by itself.
         busy = isinstance(exc, (httpx.ReadError, httpx.RemoteProtocolError)) or (

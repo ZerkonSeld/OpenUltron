@@ -6,10 +6,15 @@ export type Notes = { version: string; items: [title: string, text: string][] };
 
 export const NOTES: Notes[] = [
   {
-    version: '1.0.7',
+    version: '1.0.8',
     items: [
       ['Your own AI service', 'Settings, AI and keys, Custom provider: add any OpenAI-style address, like 9Router on this phone, with or without a key. Test it with a real chat before it answers.'],
       ['It answers alone', 'While your custom provider is on, it is the only brain. If it fails, Ultron says why instead of quietly using another AI.'],
+      ['Routines', 'One phrase does several things. Say “When I say movie time, volume 40 and open Netflix”. Then just say “Movie time”.'],
+      ['Teach Ultron a task', 'Say “Let me teach you to …” and do it once in any app. Ultron repeats it when you ask, without an AI. It asks before it sends, buys or deletes, and never learns passwords.'],
+      ['Pilot with only a Google key', 'When Google’s first AI is overloaded, Pilot asks a second one.'],
+      ['Clearer errors', 'Pilot says which error stopped it.'],
+      ['Fixed', 'Ultron no longer reads its own rules out loud.'],
     ],
   },
   {
