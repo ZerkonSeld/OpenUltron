@@ -1,6 +1,6 @@
 /** Pilot on the phone: PilotService.kt reads the screen and taps; this hands it the request and the AIs to ask. */
 import { invoke } from '@tauri-apps/api/core';
-import { allowCustom, errorText, pcKeys, routes } from './brain';
+import { allowCustom, errorText, pcKeys, routes, skippedCustomNotice } from './brain';
 import type { PhoneLink } from './phone';
 
 /** old: Android 10 or earlier. off: not allowed yet in Android's Accessibility settings. */
@@ -16,14 +16,19 @@ export const pilotRoutes = (link: PhoneLink, pc = pcKeys()) =>
 
 /** Does the request; resolves to what Ultron says at the end. */
 export async function fly(request: string, link: PhoneLink, signal: AbortSignal): Promise<string> {
-  const ways = pilotRoutes(link);
+  const pc = pcKeys();
+  const ways = pilotRoutes(link, pc);
+  // Custom on but not set up: Pilot drives with another AI, and its report
+  // says so instead of looking like the private/local service drove.
+  const skipped = skippedCustomNotice(link, pc, routes(link, pc, [], null, false, {}, true).map((r) => r.name), true);
   if (!ways.length) return 'Pilot needs an AI key, or your custom provider switched on. Add one in Settings, AI and keys.';
   // The app's own code only sends a key to the custom address the user set up.
   for (const w of ways) if (w.custom) await allowCustom(w.url).catch(() => undefined);
   const halt = () => void invoke('plugin:ultronpilot|halt').catch(() => undefined);
   signal.addEventListener('abort', halt);
   try {
-    return (await invoke<{ said: string }>('plugin:ultronpilot|fly', { request, routes: ways })).said;
+    const said = (await invoke<{ said: string }>('plugin:ultronpilot|fly', { request, routes: ways })).said;
+    return skipped ? `${skipped} ${said}` : said;
   } catch (e) {
     return errorText(e) === 'off' ? 'Pilot is switched off in Android’s Accessibility settings.' : 'Pilot couldn’t start. Check your AI key in Settings.';
   } finally {

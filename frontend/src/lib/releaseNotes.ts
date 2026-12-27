@@ -6,6 +6,12 @@ export type Notes = { version: string; items: [title: string, text: string][] };
 
 export const NOTES: Notes[] = [
   {
+    version: '1.0.9',
+    items: [
+      ['Who really answered', 'If your custom provider is switched on but not set up yet, the answer now says which AI answered instead, so it never looks like your own service did. Pilot says so too.'],
+    ],
+  },
+  {
     version: '1.0.8',
     items: [
       ['Your own AI service', 'Settings, AI and keys, Custom provider: add any OpenAI-style address, like 9Router on this phone, with or without a key. Test it with a real chat before it answers.'],

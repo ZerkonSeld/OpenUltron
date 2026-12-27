@@ -22,7 +22,7 @@ import { UpdateSheet, useUpdate } from '../components/PhoneUpdate';
 import { LinkQr, PhoneScan } from '../components/PhoneLink';
 import { PhoneSetup, type SetupStep } from '../components/PhoneSetup';
 import { Tip } from '../components/Tip';
-import { answer, cloudNames, errorText, forgetPcKeys, gemmaState, pcKeys, routes as phoneRoutes, saveQr, warmGemma, why } from '../lib/brain';
+import { answer, cloudNames, errorText, forgetPcKeys, gemmaState, pcKeys, routes as phoneRoutes, saveQr, skippedCustomNotice, warmGemma, why } from '../lib/brain';
 import { hydrateVault } from '../lib/vault';
 import { parseCommand, runCommand } from '../lib/commands';
 import { routineCommand } from '../lib/routines';
@@ -1157,9 +1157,11 @@ export function UltronPage() {
               ['/v1/chat/completions', { ...body, model: LOCAL_MODEL }, authHeaders()],
             ];
 
+      const aloneLink = loadLink();
+      const alonePc = pcKeys();
       const alone = isSynced()
         ? []
-        : phoneRoutes(loadLink(), pcKeys(), messages, image, (await gemmaState()).state === 'ready', { temperature: body.temperature, max_tokens: body.max_tokens });
+        : phoneRoutes(aloneLink, alonePc, messages, image, (await gemmaState()).state === 'ready', { temperature: body.temperature, max_tokens: body.max_tokens });
       if (runId !== runIdRef.current) return;
       if (!isSynced() && !alone.length) {
         historyRef.current.pop();
@@ -1274,6 +1276,7 @@ export function UltronPage() {
       }
       // Phone without the PC: each of its brains in turn, until one answers.
       const reasons: string[] = [];
+      let answeredBy = '';
       for (const route of alone) {
         setLocal(route.name === 'Gemma');
         try {
@@ -1283,14 +1286,20 @@ export function UltronPage() {
             if (runId !== runIdRef.current) return;
             feed(delta);
           }
-          if (full) break;
-          reasons.push(`${route.name} had no answer.`);
+          if (!full) reasons.push(`${route.name} had no answer.`);
         } catch (e) {
           if (runId !== runIdRef.current) return;
-          if (full) break; // never splice a reply from two models
-          reasons.push(why(route.name, e, 'key' in route ? route.key : undefined));
+          if (!full) reasons.push(why(route.name, e, 'key' in route ? route.key : undefined));
+        }
+        if (full) {
+          answeredBy = route.name; // never splice a reply from two models
+          break;
         }
       }
+      // Custom provider on but not set up: another brain answered, and the
+      // reply must say so above itself, not only in Settings.
+      const skipped = full ? skippedCustomNotice(aloneLink, alonePc, [answeredBy]) : '';
+      if (skipped) setLog((l) => [...l.slice(0, -1), { role: 'system', text: skipped }, l[l.length - 1]]);
       if (image && reasons.length && !loadLink().google && !loadLink().cloudOn) reasons.push('A free Google key helps with photos: Settings, AI and keys.');
       if (alone.length && !full)
         setLog((l) => [...l.slice(0, -1), { role: 'system', text: [...new Set(reasons)].join(' ') }, l[l.length - 1]]);

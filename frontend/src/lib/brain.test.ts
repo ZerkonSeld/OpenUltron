@@ -6,7 +6,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: async (c: string, a: Record<string, unknown>) => (native.calls.push([c, a]), native.reply(c, a)),
 }));
 
-import { answer, chatUrl, copyPcKeys, customProblem, forgetPaidPcKeys, gemmaArgs, keyOwner, pcKeys, routes, sseText, tryCustom, tryKey, warmGemma, why, type Route } from './brain';
+import { answer, chatUrl, copyPcKeys, customProblem, forgetPaidPcKeys, gemmaArgs, keyOwner, pcKeys, routes, skippedCustomNotice, sseText, tryCustom, tryKey, warmGemma, why, type Route } from './brain';
 import { loadLink } from './phone';
 
 const NV = `nvapi-${'a'.repeat(40)}`;
@@ -237,6 +237,28 @@ describe('the custom provider', () => {
     // The PC's own service, when the phone has none of its own.
     const pc = routes({ ...mine, cloudBase: '', cloudModel: '' }, { other: { base: 'https://api.deepseek.com/v1', key: 'ds', model: 'x' } }, ask, null, false);
     expect(names(pc)).toEqual(['Your PC’s AI']);
+  });
+
+  it('names who really answered when it is on but not set up, and stays quiet otherwise', () => {
+    // On and ready: it answers alone, no notice.
+    expect(names(routes(mine, {}, ask, null, true))).toEqual(['9Router']);
+    expect(skippedCustomNotice(mine, {}, ['9Router'])).toBe('');
+    // On but unfinished: the other brain answers, and the answer says so.
+    const unfinished = { ...mine, cloudModel: '' };
+    expect(names(routes(unfinished, {}, ask, null, true))).toEqual(['NVIDIA', 'Gemma']);
+    expect(skippedCustomNotice(unfinished, {}, ['NVIDIA'])).toMatch(
+      /custom provider is on but not set up, so NVIDIA answered, not your custom provider/,
+    );
+    expect(skippedCustomNotice(unfinished, {}, ['Gemma'])).toMatch(/so Gemma answered/);
+    // The PC's own service covering it is still the custom route: no notice.
+    const pc = { other: { base: 'https://api.deepseek.com/v1', key: 'ds', model: 'x' } };
+    expect(names(routes(unfinished, pc, ask, null, false))).toEqual(['Your PC’s AI']);
+    expect(skippedCustomNotice(unfinished, pc, ['Your PC’s AI'])).toBe('');
+    // An old saved link with paid 'other' counts as switched on too.
+    expect(skippedCustomNotice({ ...unfinished, cloudOn: false, paid: 'other' as const }, {}, ['NVIDIA'])).toMatch(/NVIDIA answered/);
+    // Off: another brain answering is the normal order, no notice.
+    expect(skippedCustomNotice({ ...mine, cloudOn: false }, {}, ['NVIDIA'])).toBe('');
+    expect(skippedCustomNotice({ ...unfinished, cloudOn: false }, {}, ['NVIDIA'])).toBe('');
   });
 
   it('goes through the app code, registers its address, and sends no key when there is none', async () => {

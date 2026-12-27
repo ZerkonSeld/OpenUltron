@@ -25,6 +25,18 @@ it('hands the request and only cloud AIs to the phone', async () => {
   expect(native.calls[0]).toMatchObject(['plugin:ultronpilot|fly', { request: 'set an alarm' }]);
 });
 
+it('says when Pilot drove with another AI because the custom provider is not set up', async () => {
+  const custom = { ...link, cloudName: '9Router', cloudBase: 'http://127.0.0.1:20128/v1', cloudKey: '', cloudModel: 'some/model', cloudOn: true };
+  // On and ready: Pilot uses only the custom provider, no note.
+  expect(pilotRoutes(custom, {}).every((r) => r.custom)).toBe(true);
+  expect(await fly('set an alarm', custom, new AbortController().signal)).toBe('Alarm set.');
+  // On but unfinished: NVIDIA drives, and the report says so first.
+  const said = await fly('set an alarm', { ...custom, cloudModel: '' }, new AbortController().signal);
+  expect(said).toMatch(/^Note: your custom provider is on but not set up, so Pilot used NVIDIA, not your custom provider\..*Alarm set\.$/);
+  // Off: the normal order, no note.
+  expect(await fly('set an alarm', { ...custom, cloudOn: false }, new AbortController().signal)).toBe('Alarm set.');
+});
+
 it('says what is missing', async () => {
   native.calls.length = 0;
   expect(await fly('x', { ...link, nvidia: '' }, new AbortController().signal)).toContain('AI key');

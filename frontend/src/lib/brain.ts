@@ -112,6 +112,22 @@ export function customProblem(base: string, model: string): string {
 /** Configured enough to answer: a usable address and a model. The key is optional. */
 export const customReady = (base: string, model: string): boolean => !customProblem(base, model);
 
+/** The honest label for the one fallthrough in routes(): the custom provider is
+ * switched on but nothing usable is behind it, so another brain answers. That
+ * must never look like the private/local service answered, so the answer (chat)
+ * or Pilot's report carries this note naming who really answered. Empty when
+ * the custom provider is off, or on and ready (then it answers alone). */
+export function skippedCustomNotice(link: PhoneLink, pc: AiKeys, answering: string[], pilot = false): string {
+  if (!(link.cloudOn || link.paid === 'other')) return '';
+  if (customReady(link.cloudBase, link.cloudModel)) return '';
+  if (pc.other && customReady(pc.other.base, pc.other.model)) return '';
+  const who = [...new Set(answering)].join(' or ');
+  if (!who) return '';
+  return pilot
+    ? `Note: your custom provider is on but not set up, so Pilot used ${who}, not your custom provider. Finish it or switch it off in Settings, AI and keys.`
+    : `Note: your custom provider is on but not set up, so ${who} answered, not your custom provider. Finish it or switch it off in Settings, AI and keys.`;
+}
+
 /** Tell the app's own code (BrainPlugin.kt) the one custom address the user set up,
  * so the key is only ever sent there. Rejects when the address is not allowed. */
 export async function allowCustom(url: string): Promise<void> {
@@ -209,7 +225,8 @@ export function routes(link: PhoneLink, pc: AiKeys, messages: Msg[], image: stri
     if (cloud.length) return cloud;
     // Switched on but nothing usable behind it (the PC was forgotten, say):
     // fall through to the other brains instead of answering with silence.
-    // Settings shows the switch on and not set up, so it can be fixed or turned off.
+    // The answer carries skippedCustomNotice, so nobody mistakes another
+    // brain's words for their private/local service's.
   }
   const free = FREE.filter((p) => !link.off.includes(p));
   for (const p of link.paid === 'claude' || link.paid === 'openai' ? [link.paid, ...free] : free) {
